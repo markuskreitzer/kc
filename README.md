@@ -37,7 +37,7 @@ For optional Bash or Zsh functions, run the following in the current shell or ad
 eval "$(kc init)"
 ```
 
-This provides kc_add, kc_update, kc_rm, kc_list, kc_run and kc_export. Use `kc_export NAME` only when the current shell needs the value. Run `unset NAME` afterwards. A standalone process cannot set its parent's environment.
+This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run and kc_export. Use `kc_export NAME` only when the current shell needs the value. Run `unset NAME` afterwards. A standalone process cannot set its parent's environment.
 
 ## Storage
 
@@ -48,3 +48,15 @@ macOS uses the default Keychain, generic password service `env:NAME` and account
 Both use `~/.config/codex/secret-env-names` as a local names-only index. List reads this index without checking the backend. External changes can leave it stale. The keyring and index are separate writes. If an index write fails, the keyring may already have changed.
 
 The target OS selects the Backend implementation at build time. To add a provider, implement the trait and select it in main. There is no runtime plugin loader.
+
+## Read a secret through a pipe
+
+Use `kc get NAME` or `kc_get NAME` with a trusted program that reads standard input. For example, to sign in to GitHub Container Registry with a stored token, use `kc get GHCR_TOKEN | docker login ghcr.io --username YOUR_USERNAME --password-stdin`. Docker may save credentials. Check its credential store first.
+
+Get refuses terminal output and adds no newline. Redirection and captured output can still expose the value. Avoid files, logs and commands that echo input. Use `set -o pipefail` in Bash or Zsh to detect a failed lookup in a pipeline.
+
+For automated imports, `kc add --stdin NAME` accepts two matching lines from a trusted producer. It refuses interactive terminal input. Use the normal hidden prompt for manual entry.
+
+## Contribute
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for pull requests, backend requirements and isolated tests.

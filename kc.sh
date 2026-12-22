@@ -1,3 +1,4 @@
+kc_get() { command kc get "$@"; }
 kc_add() { command kc add "$@"; }
 kc_update() { command kc update "$@"; }
 kc_rm() { command kc rm "$@"; }
@@ -10,6 +11,6 @@ kc_export() {
   fi
   case $- in *x*|*v*) printf '%s\n' 'Disable shell tracing first' >&2; return 1;; esac
   local kc_value
-  kc_value=$(command kc run "$1" -- /usr/bin/printenv "$1") || return
+  kc_value=$(command kc get "$1") || return
   export "$1=$kc_value"
 }

@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
+use std::io::{self, IsTerminal};
 use std::{
     collections::BTreeSet,
     ffi::OsString,
@@ -35,7 +36,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Create a new entry using hidden prompts
-    Add { name: String },
+    Add {
+        name: String,
+        /// Read two matching lines from a pipe
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Write a secret to a pipe without a trailing newline
+    Get { name: String },
     /// Replace one existing entry using hidden prompts
     Update { name: String },
     /// Delete an entry after confirmation
@@ -85,7 +93,7 @@ fn lock() -> Result<File> {
     f.lock()?;
     Ok(f)
 }
-fn edit(b: &dyn Backend, n: &str, mode: &str) -> Result<()> {
+fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
     ensure!(valid(n), "Expected an uppercase environment variable name");
     let _lock = lock()?;
     let mut all = names()?;
@@ -103,8 +111,20 @@ fn edit(b: &dyn Backend, n: &str, mode: &str) -> Result<()> {
         b.remove(n)?;
         all.remove(n);
     } else {
-        let v = Zeroizing::new(rpassword::prompt_password(format!("Value for {n}: "))?);
-        let confirm = Zeroizing::new(rpassword::prompt_password("Confirm value: ")?);
+        let read = |prompt: &str| -> Result<Zeroizing<String>> {
+            if !piped {
+                return Ok(Zeroizing::new(rpassword::prompt_password(prompt)?));
+            }
+            ensure!(!io::stdin().is_terminal(), "Use a pipe for --stdin");
+            let mut line = Zeroizing::new(String::new());
+            io::stdin().read_line(&mut line)?;
+            if line.ends_with('\n') {
+                line.pop();
+            }
+            Ok(line)
+        };
+        let v = read(&format!("Value for {n}: "))?;
+        let confirm = read("Confirm value: ")?;
         ensure!(
             !v.is_empty() && !v.contains(['\0', '\n', '\r']) && v == confirm,
             "Values must match and be nonempty single lines"
@@ -132,9 +152,21 @@ fn edit(b: &dyn Backend, n: &str, mode: &str) -> Result<()> {
     eprintln!("{mode} succeeded for {n}");
     Ok(())
 }
+fn value(v: &[u8]) -> Result<&str> {
+    let s = std::str::from_utf8(v)?.trim_end_matches('\n');
+    ensure!(!s.is_empty() && !s.contains('\0'), "Invalid stored value");
+    Ok(s)
+}
 fn main() -> Result<()> {
     let a = Cli::parse().action;
     match a {
+        Action::Get { ref name } => {
+            ensure!(valid(name), "Invalid variable name");
+            ensure!(
+                !io::stdout().is_terminal(),
+                "Refusing terminal output. Pipe kc get into a trusted command."
+            );
+        }
         Action::Init => {
             print!("{}", include_str!("../kc.sh"));
             return Ok(());
@@ -153,18 +185,20 @@ fn main() -> Result<()> {
     let b = macos::connect()?;
     match a {
         Action::Doctor => println!("{} backend connected", std::env::consts::OS),
-        Action::Add { name } => return edit(&b, &name, "add"),
-        Action::Update { name } => return edit(&b, &name, "update"),
-        Action::Rm { name } => return edit(&b, &name, "rm"),
+        Action::Get { name } => {
+            let v = Zeroizing::new(b.get(&name)?);
+            io::stdout().lock().write_all(value(&v)?.as_bytes())?;
+        }
+        Action::Add { name, stdin } => return edit(&b, &name, "add", stdin),
+        Action::Update { name } => return edit(&b, &name, "update", false),
+        Action::Rm { name } => return edit(&b, &name, "rm", false),
         Action::Run { names, command } => {
             let mut cmd = Command::new(&command[0]);
             cmd.args(&command[1..]);
             for n in names {
                 ensure!(valid(&n), "Invalid variable name");
                 let v = Zeroizing::new(b.get(&n)?);
-                let s = std::str::from_utf8(&v)?.trim_end_matches('\n');
-                ensure!(!s.is_empty() && !s.contains('\0'), "Invalid stored value");
-                cmd.env(n, s);
+                cmd.env(n, value(&v)?);
             }
             return Err(cmd.exec().into());
         }

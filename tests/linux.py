@@ -22,6 +22,16 @@ def prompt(action, name, *values):
 check("kc", "add", "KC_SAMPLE", ok=False)
 check("kc", "update", "KC_MISSING", ok=False)
 check("kc", "run", "KC_SAMPLE", "--", "sh", "-c", 'test "$KC_SAMPLE" = fixture')
+assert check("kc", "get", "KC_SAMPLE") == b"fixture"
+terminal = pexpect.spawn("kc", ["get", "KC_SAMPLE"], timeout=5)
+terminal.expect("Refusing terminal output")
+terminal.expect(pexpect.EOF)
+terminal.close()
+assert terminal.exitstatus == 1
+assert check("bash", "-c", '. ./kc.sh && kc_get KC_SAMPLE') == b"fixture"
+sp.run(["kc", "add", "--stdin", "KC_PIPE"], input=b"test\ntest\n", check=True)
+assert check("kc", "get", "KC_PIPE") == b"test"
+prompt("rm", "KC_PIPE", "KC_PIPE")
 prompt("update", "KC_SAMPLE", "changed", "changed")
 assert check("secret-tool", "lookup", "service", "env", "name", "KC_SAMPLE",
              "host", check("hostname", "-s").strip()) == b"changed"
