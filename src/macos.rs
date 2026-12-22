@@ -1,6 +1,7 @@
 use super::*;
 use security_framework::os::macos::keychain::SecKeychain;
-struct Mac {
+use std::{collections::BTreeSet, path::PathBuf};
+pub(super) struct Mac {
     keychain: SecKeychain,
     account: String,
 }
@@ -13,6 +14,9 @@ pub fn connect() -> Result<impl Backend> {
     })
 }
 impl Backend for Mac {
+    fn list() -> Result<Vec<Option<String>>> {
+        Ok(names()?.into_iter().map(Some).collect())
+    }
     fn exists(&self, n: &str) -> Result<bool> {
         match self
             .keychain
@@ -51,4 +55,35 @@ impl Backend for Mac {
         ensure!(!self.exists(n)?, "Deletion failed");
         Ok(())
     }
+}
+
+pub(super) fn registry() -> Result<PathBuf> {
+    Ok(std::env::home_dir()
+        .context("No home directory")?
+        .join(".config/codex/secret-env-names"))
+}
+pub(super) fn names() -> Result<BTreeSet<String>> {
+    let data = match fs::read_to_string(registry()?) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(data.lines().all(valid), "Invalid name in registry");
+    Ok(data.lines().map(String::from).collect())
+}
+pub(super) fn write_names(all: BTreeSet<String>) -> Result<()> {
+    let p = registry()?;
+    let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .context("Keyring changed but registry unavailable")?;
+    for name in all {
+        writeln!(f, "{name}")?
+    }
+    f.sync_all()?;
+    fs::rename(tmp, p)?;
+    Ok(())
 }
