@@ -1,0 +1,37 @@
+import os
+if os.environ.get("KC_ISOLATED_TEST") != "1":
+    raise SystemExit("Run bash tests/linux.sh")
+
+import pexpect
+import subprocess as sp
+
+def check(*args, ok=True):
+    result = sp.run(args, capture_output=True)
+    assert (result.returncode == 0) == ok, args[0]
+    return result.stdout
+
+def prompt(action, name, *values):
+    child = pexpect.spawn("kc", [action, name], timeout=5)
+    for value in values:
+        child.expect(": ")
+        child.sendline(value)
+    child.expect(pexpect.EOF)
+    child.close()
+    assert child.exitstatus == 0
+
+check("kc", "add", "KC_SAMPLE", ok=False)
+check("kc", "update", "KC_MISSING", ok=False)
+check("kc", "run", "KC_SAMPLE", "--", "sh", "-c", 'test "$KC_SAMPLE" = fixture')
+prompt("update", "KC_SAMPLE", "changed", "changed")
+assert check("secret-tool", "lookup", "service", "env", "name", "KC_SAMPLE",
+             "host", check("hostname", "-s").strip()) == b"changed"
+prompt("add", "KC_SECOND", "two", "two")
+assert check("kc", "list") == b"KC_SAMPLE\nKC_SECOND\n"
+check("kc", "run", "KC_SAMPLE", "KC_SECOND", "--", "sh", "-c",
+      'test "$KC_SAMPLE:$KC_SECOND" = changed:two')
+check("bash", "-c", '. ./kc.sh && kc_export KC_SECOND && test "$KC_SECOND" = two')
+for name in ["KC_SAMPLE", "KC_SECOND"]:
+    prompt("rm", name, name)
+    check("kc", "run", name, "--", "true", ok=False)
+assert check("kc", "list") == b""
+print("Linux integration passed")
