@@ -45,9 +45,33 @@ Linux matches service `env`, name `NAME` and host equal to the short hostname. I
 
 macOS uses the default Keychain, generic password service `env:NAME` and account `$USER`. Check these identifiers before using an existing helper's entries.
 
-Both use `~/.config/codex/secret-env-names` as a local names-only index. List reads this index without checking the backend. External changes can leave it stale. The keyring and index are separate writes. If an index write fails, the keyring may already have changed.
+## List contract
 
-The target OS selects the Backend implementation at build time. To add a provider, implement the trait and select it in main. There is no runtime plugin loader.
+Run `kc list` for one name per line or `kc list --json` for a sorted array such as `[{"name":"API_TOKEN","matches":1}]`. Both formats use ascending ASCII order and include each valid name once. Check the exit status before using the output. Names are sensitive metadata. Listing never requests secret values or authentication.
+
+| Result | Standard output | Exit |
+| --- | --- | --- |
+| Complete, unambiguous search | Sorted names or JSON | 0 |
+| No matches | Empty text or `[]` | 0 |
+| Duplicate names | Unique names, with counts in JSON | 1 |
+| Missing or invalid name attributes | Valid names only | 1 |
+| Backend unavailable, search failed or attributes inaccessible | No output, including in JSON mode | 1 |
+
+Diagnostics go to standard error. Duplicate and malformed entries produce aggregate counts. A name must match `[A-Z_][A-Z0-9_]*`. An entry can be visible while its value is locked. A successful list does not guarantee access to a value.
+
+### Linux
+
+The native provider searches all Secret Service collections for `service=env` and the current short `host`. It reads only the `name` field from each returned item's attributes. It includes locked matches when the provider exposes their metadata. It never calls Unlock, Prompt, OpenSession, GetSecret or GetSecrets. No default collection is required for listing. Providers can hide entries from search without reporting an error. kc cannot detect those omissions.
+
+External additions and deletions appear on the next search. Search and attribute reads are separate calls. If an entry disappears and its attributes cannot be read, retry the command. Ambiguous entries cannot be read, updated or removed by name.
+
+Linux ignores `~/.config/codex/secret-env-names` and leaves it untouched. No import is needed for existing entries with matching attributes. Names that exist only in the file disappear from listings. Add, update and remove serialize on `~/.config/kc/credentials.lock`. Avoid concurrent writes with older clients that use another lock. A rollback to an index-based client can show stale names.
+
+### macOS
+
+macOS still lists the names in `~/.config/codex/secret-env-names`. This index cannot detect external changes, duplicate Keychain entries or unavailable Keychain metadata. JSON counts reflect the unique index names. Index writes and Keychain writes are separate operations.
+
+The target OS selects the Backend implementation at build time. See [CONTRIBUTING.md](CONTRIBUTING.md) for the provider interface.
 
 ## Read a secret through a pipe
 
