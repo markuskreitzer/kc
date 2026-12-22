@@ -1,16 +1,19 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
-use std::io::{self, IsTerminal};
-use std::{
-    collections::BTreeSet,
-    ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::Write,
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
-    path::PathBuf,
-    process::Command,
-};
+#[cfg(target_os = "macos")]
+use macos::names;
+use std::io::{self, IsTerminal, Write};
+use std::{collections::BTreeSet, ffi::OsString, os::unix::process::CommandExt, process::Command};
 use zeroize::Zeroizing;
+#[cfg(target_os = "linux")]
+use {
+    anyhow::Context,
+    std::{
+        fs::{self, File, OpenOptions},
+        os::unix::fs::OpenOptionsExt,
+        path::PathBuf,
+    },
+};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -48,7 +51,7 @@ enum Action {
     Update { name: String },
     /// Delete an entry after confirmation
     Rm { name: String },
-    /// Show registered names only
+    /// List environment names without values
     List,
     /// Run a command with secrets in its environment
     Run {
@@ -68,11 +71,13 @@ fn valid(n: &str) -> bool {
             .enumerate()
             .all(|(i, c)| c == b'_' || c.is_ascii_uppercase() || i > 0 && c.is_ascii_digit())
 }
+#[cfg(target_os = "linux")]
 fn registry() -> Result<PathBuf> {
     Ok(std::env::home_dir()
         .context("No home directory")?
         .join(".config/codex/secret-env-names"))
 }
+#[cfg(target_os = "linux")]
 fn names() -> Result<BTreeSet<String>> {
     let data = match fs::read_to_string(registry()?) {
         Ok(d) => d,
@@ -82,6 +87,7 @@ fn names() -> Result<BTreeSet<String>> {
     ensure!(data.lines().all(valid), "Invalid name in registry");
     Ok(data.lines().map(String::from).collect())
 }
+#[cfg(target_os = "linux")]
 fn lock() -> Result<File> {
     let p = registry()?.with_extension("lock");
     fs::create_dir_all(p.parent().unwrap())?;
@@ -95,7 +101,9 @@ fn lock() -> Result<File> {
 }
 fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
     ensure!(valid(n), "Expected an uppercase environment variable name");
+    #[cfg(target_os = "linux")]
     let _lock = lock()?;
+    #[cfg(target_os = "linux")]
     let mut all = names()?;
     let exists = b.exists(n)?;
     if mode == "add" {
@@ -109,6 +117,7 @@ fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
             "Cancelled"
         );
         b.remove(n)?;
+        #[cfg(target_os = "linux")]
         all.remove(n);
     } else {
         let read = |prompt: &str| -> Result<Zeroizing<String>> {
@@ -134,21 +143,25 @@ fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
             Zeroizing::new(b.get(n)?).as_slice() == v.as_bytes(),
             "Stored value verification failed"
         );
+        #[cfg(target_os = "linux")]
         all.insert(n.to_owned());
     }
-    let p = registry()?;
-    let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .context("Keyring changed but registry unavailable")?;
-    for name in all {
-        writeln!(f, "{name}")?
+    #[cfg(target_os = "linux")]
+    {
+        let p = registry()?;
+        let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .context("Keyring changed but registry unavailable")?;
+        for name in all {
+            writeln!(f, "{name}")?
+        }
+        f.sync_all()?;
+        fs::rename(tmp, p)?;
     }
-    f.sync_all()?;
-    fs::rename(tmp, p)?;
     eprintln!("{mode} succeeded for {n}");
     Ok(())
 }
