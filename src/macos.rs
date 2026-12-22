@@ -102,3 +102,80 @@ impl Backend for Mac {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use security_framework::base::Error;
+    use security_framework::os::macos::keychain::CreateOptions;
+
+    #[test]
+    fn search_errors() {
+        for code in [-25293, -25308, -25291] {
+            assert!(decode(Err(Error::from_code(code)), "fixture").is_err());
+        }
+        assert!(
+            decode(Err(Error::from_code(-25300)), "fixture")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    #[ignore = "Run bash tests/macos.sh"]
+    fn private_keychain() -> Result<()> {
+        let home = std::env::home_dir().unwrap();
+        ensure!(
+            std::env::var_os("KC_TEST_HOME").as_deref() == Some(home.as_os_str()),
+            "Use tests/macos.sh"
+        );
+        let path = home.join("fixture.keychain");
+        let _guard = SecKeychain::disable_user_interaction()?;
+        let keychain = CreateOptions::new().password("synthetic").create(&path)?;
+        let account = "fixture";
+        let render = |json| -> Result<(bool, Vec<u8>)> {
+            let entries = metadata(&keychain, account)?;
+            let mut out = Vec::new();
+            let ok = list(entries, json, &mut out).is_ok();
+            Ok((ok, out))
+        };
+        assert_eq!(render(true)?, (true, b"[]\n".to_vec()));
+        keychain.add_generic_password("env:OTHER", "different", b"dummy")?;
+        keychain.add_generic_password("other:Z", account, b"dummy")?;
+        assert_eq!(render(false)?, (true, vec![]));
+        let mac = Mac {
+            keychain: keychain.clone(),
+            account: account.into(),
+        };
+        let _lock = lock()?;
+        assert!(mac.save("Z", b"missing", true).is_err());
+        mac.save("Z", b"dummy", false)?;
+        assert!(mac.save("Z", b"dummy", false).is_err());
+        mac.save("Z", b"replacement", true)?;
+        assert!(mac.get("Z")? == b"replacement");
+        keychain.add_generic_password("env:A", account, b"dummy")?;
+        assert_eq!(render(false)?, (true, b"A\nZ\n".to_vec()));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&render(true)?.1)?,
+            serde_json::json!([{"name":"A","matches":1},{"name":"Z","matches":1}])
+        );
+        mac.remove("Z")?;
+        assert!(!mac.exists("Z")?);
+        assert_eq!(render(false)?, (true, b"A\n".to_vec()));
+        for service in ["env:", "env:invalid"] {
+            keychain.add_generic_password(service, account, b"dummy")?;
+        }
+        assert_eq!(render(false)?, (false, b"A\n".to_vec()));
+        ensure!(
+            Command::new("/usr/bin/security")
+                .arg("lock-keychain")
+                .arg(&path)
+                .status()?
+                .success(),
+            "Lock failed"
+        );
+        assert_eq!(render(false)?, (false, b"A\n".to_vec()));
+        assert!(!SecKeychain::user_interaction_allowed()?);
+        Ok(())
+    }
+}
