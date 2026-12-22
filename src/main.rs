@@ -27,7 +27,7 @@ trait Backend {
 #[command(
     version,
     about = "Manage secrets in the system keyring",
-    after_help = "For Bash or Zsh integration, use eval \"$(kc init)\". Then use kc_export NAME."
+    after_help = "For Bash or Zsh integration, use eval \"$(kc init)\". Then use kc_export NAME [NAME ...]."
 )]
 struct Cli {
     #[command(subcommand)]

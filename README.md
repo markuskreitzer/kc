@@ -4,7 +4,7 @@ Keep single-line environment secrets in Linux Secret Service or macOS Keychain. 
 
 ## Install
 
-Use current stable Rust with Cargo and a system linker. Linux needs a user D-Bus session with an unlocked Secret Service provider such as GNOME Keyring. On macOS install Xcode Command Line Tools. The macOS backend awaits testing on a Mac.
+Use current stable Rust with Cargo and a system linker. Linux needs a user D-Bus session with an unlocked Secret Service provider such as GNOME Keyring. On macOS install Xcode Command Line Tools. Run kc doctor from your macOS login session.
 
 ```sh
 git clone https://github.com/markuskreitzer/kc.git
@@ -37,7 +37,7 @@ For optional Bash or Zsh functions, run the following in the current shell or ad
 eval "$(kc init)"
 ```
 
-This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run and kc_export. Use `kc_export NAME` only when the current shell needs the value. Run `unset NAME` afterwards. A standalone process cannot set its parent's environment.
+This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run and kc_export. Use `kc_export NAME [NAME ...]` only when the current shell needs the value. Exports happen in order. A failed lookup leaves earlier exports in place. Run `unset NAME` for each name afterwards. A standalone process cannot set its parent's environment.
 
 ## Storage
 
