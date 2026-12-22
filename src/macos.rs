@@ -1,21 +1,67 @@
 use super::*;
+use security_framework::item::{ItemClass, ItemSearchOptions, Limit, SearchResult};
 use security_framework::os::macos::keychain::SecKeychain;
-use std::{collections::BTreeSet, path::PathBuf};
 pub(super) struct Mac {
     keychain: SecKeychain,
     account: String,
 }
 pub fn connect() -> Result<impl Backend> {
-    let account = std::env::var("USER")?;
-    ensure!(!account.is_empty(), "Missing account");
     Ok(Mac {
+        account: account()?,
         keychain: SecKeychain::default()?,
-        account,
     })
 }
+fn account() -> Result<String> {
+    let account = std::env::var("USER")?;
+    ensure!(!account.is_empty(), "Missing account");
+    Ok(account)
+}
+
+fn metadata(keychain: &SecKeychain, account: &str) -> Result<Vec<Option<String>>> {
+    ensure!(
+        !SecKeychain::user_interaction_allowed()?,
+        "Keychain interaction enabled"
+    );
+    let items = ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .keychains(std::slice::from_ref(keychain))
+        .account(account)
+        .load_attributes(true)
+        .limit(Limit::All)
+        .search();
+    decode(items, account)
+}
+
+fn decode(
+    items: security_framework::base::Result<Vec<SearchResult>>,
+    account: &str,
+) -> Result<Vec<Option<String>>> {
+    let items = match items {
+        Ok(items) => items,
+        Err(e) if e.code() == -25300 => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut names = Vec::new();
+    for item in items {
+        let attrs = item
+            .simplify_dict()
+            .context("Missing Keychain attributes")?;
+        ensure!(
+            attrs.get("acct").map(String::as_str) == Some(account),
+            "Unexpected Keychain account"
+        );
+        let service = attrs.get("svce").context("Missing Keychain service")?;
+        if let Some(name) = service.strip_prefix("env:") {
+            names.push((!name.is_empty()).then(|| name.to_owned()));
+        }
+    }
+    Ok(names)
+}
+
 impl Backend for Mac {
     fn list() -> Result<Vec<Option<String>>> {
-        Ok(names()?.into_iter().map(Some).collect())
+        let _guard = SecKeychain::disable_user_interaction()?;
+        metadata(&SecKeychain::default()?, &account()?)
     }
     fn exists(&self, n: &str) -> Result<bool> {
         match self
@@ -55,35 +101,4 @@ impl Backend for Mac {
         ensure!(!self.exists(n)?, "Deletion failed");
         Ok(())
     }
-}
-
-pub(super) fn registry() -> Result<PathBuf> {
-    Ok(std::env::home_dir()
-        .context("No home directory")?
-        .join(".config/codex/secret-env-names"))
-}
-pub(super) fn names() -> Result<BTreeSet<String>> {
-    let data = match fs::read_to_string(registry()?) {
-        Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
-    ensure!(data.lines().all(valid), "Invalid name in registry");
-    Ok(data.lines().map(String::from).collect())
-}
-pub(super) fn write_names(all: BTreeSet<String>) -> Result<()> {
-    let p = registry()?;
-    let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .context("Keyring changed but registry unavailable")?;
-    for name in all {
-        writeln!(f, "{name}")?
-    }
-    f.sync_all()?;
-    fs::rename(tmp, p)?;
-    Ok(())
 }

@@ -110,12 +110,9 @@ fn list(entries: Vec<Option<String>>, json: bool, mut out: impl Write) -> Result
     Ok(())
 }
 fn lock() -> Result<File> {
-    #[cfg(target_os = "linux")]
     let p = std::env::home_dir()
         .context("No home directory")?
         .join(".config/kc/credentials.lock");
-    #[cfg(target_os = "macos")]
-    let p = macos::registry()?.with_extension("lock");
     fs::create_dir_all(p.parent().unwrap())?;
     let f = OpenOptions::new()
         .create(true)
@@ -128,8 +125,6 @@ fn lock() -> Result<File> {
 fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
     ensure!(valid(n), "Expected an uppercase environment variable name");
     let _lock = lock()?;
-    #[cfg(target_os = "macos")]
-    let mut all = macos::names()?;
     let exists = b.exists(n)?;
     if mode == "add" {
         ensure!(!exists, "Entry exists. Use kc update {n}")
@@ -142,8 +137,6 @@ fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
             "Cancelled"
         );
         b.remove(n)?;
-        #[cfg(target_os = "macos")]
-        all.remove(n);
     } else {
         let read = |prompt: &str| -> Result<Zeroizing<String>> {
             if !piped {
@@ -168,11 +161,7 @@ fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
             Zeroizing::new(b.get(n)?).as_slice() == v.as_bytes(),
             "Stored value verification failed"
         );
-        #[cfg(target_os = "macos")]
-        all.insert(n.to_owned());
     }
-    #[cfg(target_os = "macos")]
-    macos::write_names(all)?;
     eprintln!("{mode} succeeded for {n}");
     Ok(())
 }
