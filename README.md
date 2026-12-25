@@ -37,7 +37,7 @@ For optional Bash or Zsh functions, run the following in the current shell or ad
 eval "$(kc init)"
 ```
 
-This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run and kc_export. Use `kc_export NAME` only when the current shell needs the value. Run `unset NAME` afterwards. A standalone process cannot set its parent's environment.
+This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run and kc_export. Use `kc_export NAME [NAME ...]` only when the current shell needs the value. Exports happen in order. A failed lookup leaves earlier exports in place. Run `unset NAME` for each name afterwards. A standalone process cannot set its parent's environment.
 
 ## Storage
 
