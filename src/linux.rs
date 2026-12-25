@@ -26,24 +26,25 @@ pub fn connect() -> Result<impl Backend> {
     Ok(Linux { service, host })
 }
 impl Linux {
-    fn attrs<'a>(&'a self, n: &'a str) -> HashMap<&'a str, &'a str> {
+    fn attrs<'a>(&'a self, entry: Entry<'a>) -> HashMap<&'a str, &'a str> {
+        let (service, n) = match entry {
+            Entry::Env(n) => ("env", n),
+            Entry::Sync(n) => ("kc-sync-v1", n),
+        };
         HashMap::from([
-            ("service", "env"),
+            ("service", service),
             ("name", n),
             ("host", self.host.as_str()),
         ])
     }
-    fn find(&self, n: &str) -> Result<Option<Item<'_>>> {
-        let mut r = self.service.search_items(self.attrs(n))?;
-        ensure!(
-            r.locked.len() + r.unlocked.len() <= 1,
-            "Duplicate entries for {n}"
-        );
+    fn find(&self, entry: Entry<'_>) -> Result<Option<Item<'_>>> {
+        let mut r = self.service.search_items(self.attrs(entry))?;
+        ensure!(r.locked.len() + r.unlocked.len() <= 1, "Duplicate entries");
         ensure!(r.locked.is_empty(), "Unlock the keyring first");
         Ok(r.unlocked.pop())
     }
-    fn one(&self, n: &str) -> Result<Item<'_>> {
-        self.find(n)?.context("Missing entry")
+    fn one(&self, entry: Entry<'_>) -> Result<Item<'_>> {
+        self.find(entry)?.context("Missing entry")
     }
 }
 impl Backend for Linux {
@@ -90,27 +91,37 @@ impl Backend for Linux {
         Ok(names)
     }
     fn exists(&self, n: &str) -> Result<bool> {
-        Ok(self.find(n)?.is_some())
+        Ok(self.find(Entry::Env(n))?.is_some())
     }
-    fn get(&self, n: &str) -> Result<Vec<u8>> {
-        Ok(self.one(n)?.get_secret()?)
+    fn read(&self, entry: Entry<'_>) -> Result<Option<Vec<u8>>> {
+        self.find(entry)?
+            .map(|item| item.get_secret().map_err(Into::into))
+            .transpose()
     }
-    fn save(&self, n: &str, v: &[u8], update: bool) -> Result<()> {
+    fn write(&self, entry: Entry<'_>, v: &[u8], update: bool) -> Result<()> {
+        let content_type = match entry {
+            Entry::Env(_) => "text/plain",
+            Entry::Sync(_) => "application/octet-stream",
+        };
         if update {
-            self.one(n)?.set_secret(v, "text/plain")?
+            self.one(entry)?.set_secret(v, content_type)?
         } else {
-            ensure!(!self.exists(n)?, "Entry exists");
+            ensure!(self.find(entry)?.is_none(), "Entry exists");
+            let label = match entry {
+                Entry::Env(n) => format!("env:{n}"),
+                Entry::Sync(n) => format!("kc-sync-v1:{n}"),
+            };
             self.service.get_default_collection()?.create_item(
-                &format!("env:{n}"),
-                self.attrs(n),
+                &label,
+                self.attrs(entry),
                 v,
                 false,
-                "text/plain",
+                content_type,
             )?;
         }
         Ok(())
     }
     fn remove(&self, n: &str) -> Result<()> {
-        Ok(self.one(n)?.delete()?)
+        Ok(self.one(Entry::Env(n))?.delete()?)
     }
 }

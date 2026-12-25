@@ -58,6 +58,13 @@ fn decode(
     Ok(names)
 }
 
+fn service(entry: Entry<'_>) -> String {
+    match entry {
+        Entry::Env(n) => format!("env:{n}"),
+        Entry::Sync(n) => format!("kc-sync-v1:{n}"),
+    }
+}
+
 impl Backend for Mac {
     fn list() -> Result<Vec<Option<String>>> {
         let _guard = SecKeychain::disable_user_interaction()?;
@@ -73,15 +80,18 @@ impl Backend for Mac {
             Err(e) => Err(e.into()),
         }
     }
-    fn get(&self, n: &str) -> Result<Vec<u8>> {
-        Ok(self
+    fn read(&self, entry: Entry<'_>) -> Result<Option<Vec<u8>>> {
+        match self
             .keychain
-            .find_generic_password(&format!("env:{n}"), &self.account)?
-            .0
-            .to_vec())
+            .find_generic_password(&service(entry), &self.account)
+        {
+            Ok((password, _)) => Ok(Some(password.to_vec())),
+            Err(e) if e.code() == -25300 => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
-    fn save(&self, n: &str, v: &[u8], update: bool) -> Result<()> {
-        let service = format!("env:{n}");
+    fn write(&self, entry: Entry<'_>, v: &[u8], update: bool) -> Result<()> {
+        let service = service(entry);
         if update {
             self.keychain
                 .find_generic_password(&service, &self.account)?
@@ -161,6 +171,8 @@ mod tests {
         );
         mac.remove("Z")?;
         assert!(!mac.exists("Z")?);
+        drop(_lock);
+        sync::test_native(&mac)?;
         assert_eq!(render(false)?, (true, b"A\n".to_vec()));
         for service in ["env:", "env:invalid"] {
             keychain.add_generic_password(service, account, b"dummy")?;
