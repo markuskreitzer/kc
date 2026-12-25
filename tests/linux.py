@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 if os.environ.get("KC_ISOLATED_TEST") != "1":
     raise SystemExit("Run bash tests/linux.sh")
 
@@ -18,6 +19,12 @@ def prompt(action, name, *values):
     child.expect(pexpect.EOF)
     child.close()
     assert child.exitstatus == 0
+
+registry = Path.home() / ".config/codex/secret-env-names"
+assert not registry.exists()
+assert check("kc", "list") == b"KC_SAMPLE\n"
+registry.parent.mkdir(parents=True, exist_ok=True)
+registry.write_text("STALE\ninvalid-name\n")
 
 check("kc", "add", "KC_SAMPLE", ok=False)
 check("kc", "update", "KC_MISSING", ok=False)
@@ -44,4 +51,6 @@ for name in ["KC_SAMPLE", "KC_SECOND"]:
     prompt("rm", name, name)
     check("kc", "run", name, "--", "true", ok=False)
 assert check("kc", "list") == b""
+assert registry.read_text() == "STALE\ninvalid-name\n"
+assert (Path.home() / ".config/kc/credentials.lock").is_file()
 print("Linux integration passed")

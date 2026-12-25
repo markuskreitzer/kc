@@ -4,7 +4,7 @@ Keep single-line environment secrets in Linux Secret Service or macOS Keychain. 
 
 ## Install
 
-Use current stable Rust with Cargo and a system linker. Linux needs a user D-Bus session with an unlocked Secret Service provider such as GNOME Keyring. On macOS install Xcode Command Line Tools. Run `kc doctor` from your macOS login session.
+Use current stable Rust with Cargo and a system linker. Linux needs a user D-Bus session with an unlocked Secret Service provider such as GNOME Keyring. On macOS install Xcode Command Line Tools.
 
 ```sh
 git clone https://github.com/markuskreitzer/kc.git
@@ -43,11 +43,39 @@ This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run and kc_export. U
 
 Linux matches service `env`, name `NAME` and host equal to the short hostname. It rejects duplicate and locked matches. Update edits the matched item in place. A hostname change affects lookup. Reads strip trailing line feeds for compatibility with secret-tool.
 
-macOS uses the default Keychain, generic password service `env:NAME` and account `$USER`. Check these identifiers before using an existing helper's entries. `kc list` searches generic password attributes for that account in the default Keychain and returns valid names from `env:` services in sorted order. It requests no password data and ignores any local index. In a LaunchAgent use the absolute binary path and preserve HOME and USER.
+macOS uses the default Keychain, generic password service `env:NAME` and account `$USER`. Check these identifiers before using an existing helper's entries.
 
-Linux uses `~/.config/codex/secret-env-names` as a local names-only index. List reads this index without checking the backend. External changes can leave it stale. The keyring and index are separate writes. If an index write fails, the keyring may already have changed.
+## List contract
 
-The target OS selects the Backend implementation at build time. To add a provider, implement the trait and select it in main. There is no runtime plugin loader.
+Run `kc list` for one name per line or `kc list --json` for a sorted array such as `[{"name":"API_TOKEN","matches":1}]`. Both formats use ascending ASCII order and include each valid name once. Check the exit status before using the output. Names are sensitive metadata. Listing never requests secret values or authentication.
+
+| Result | Standard output | Exit |
+| --- | --- | --- |
+| Complete, unambiguous search | Sorted names or JSON | 0 |
+| No matches | Empty text or `[]` | 0 |
+| Duplicate names | Unique names, with counts in JSON | 1 |
+| Missing or invalid name attributes | Valid names only | 1 |
+| Backend unavailable, search failed or attributes inaccessible | No output, including in JSON mode | 1 |
+
+Diagnostics go to standard error. Duplicate and malformed entries produce aggregate counts. A name must match `[A-Z_][A-Z0-9_]*`. An entry can be visible while its value is locked. A successful list does not guarantee access to a value.
+
+### Linux
+
+The native provider searches all Secret Service collections for `service=env` and the current short `host`. It reads only the `name` field from each returned item's attributes. It includes locked matches when the provider exposes their metadata. It never calls Unlock, Prompt, OpenSession, GetSecret or GetSecrets. No default collection is required for listing. Providers can hide entries from search without reporting an error. kc cannot detect those omissions.
+
+External additions and deletions appear on the next search. Search and attribute reads are separate calls. If an entry disappears and its attributes cannot be read, retry the command. Ambiguous entries cannot be read, updated or removed by name.
+
+### macOS
+
+Listing searches only the default file Keychain. It requests all matching generic password attributes for the exact `$USER` account and selects services beginning with `env:`. It never requests password data. External changes appear on the next search. An empty suffix is a missing name. Other services are outside the search scope.
+
+kc disables Keychain interaction before opening the default Keychain. A locked Keychain can expose readable attributes. Reported access errors stop listing before output. Security.framework reports no matches as item-not-found. Items silently hidden by the system cannot be distinguished from absent items. A single file Keychain normally rejects duplicate service and account pairs.
+
+### Migration
+
+Both platforms ignore `~/.config/codex/secret-env-names` and leave it untouched. No import is needed for existing entries with matching attributes. Names that exist only in the file disappear from listings. Add, update and remove serialize on `~/.config/kc/credentials.lock`. Avoid concurrent writes with older clients that use another lock. A rollback to an index-based client can show stale names.
+
+The target OS selects the Backend implementation at build time. See [CONTRIBUTING.md](CONTRIBUTING.md) for the provider interface.
 
 ## Read a secret through a pipe
 

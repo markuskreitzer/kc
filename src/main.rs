@@ -1,25 +1,29 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-#[cfg(target_os = "macos")]
-use macos::names;
-use std::io::{self, IsTerminal, Write};
-use std::{collections::BTreeSet, ffi::OsString, os::unix::process::CommandExt, process::Command};
-use zeroize::Zeroizing;
-#[cfg(target_os = "linux")]
-use {
-    anyhow::Context,
-    std::{
-        fs::{self, File, OpenOptions},
-        os::unix::fs::OpenOptionsExt,
-        path::PathBuf,
-    },
+use std::io::{self, IsTerminal};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    process::Command,
 };
+use zeroize::Zeroizing;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(target_os = "linux")]
+use linux::Linux as Native;
+#[cfg(target_os = "macos")]
+use macos::Mac as Native;
+
 trait Backend {
+    fn list() -> Result<Vec<Option<String>>>
+    where
+        Self: Sized;
     fn exists(&self, n: &str) -> Result<bool>;
     fn get(&self, n: &str) -> Result<Vec<u8>>;
     fn save(&self, n: &str, v: &[u8], update: bool) -> Result<()>;
@@ -51,8 +55,12 @@ enum Action {
     Update { name: String },
     /// Delete an entry after confirmation
     Rm { name: String },
-    /// List environment names without values
-    List,
+    /// List names without reading values or requesting authentication
+    List {
+        /// Emit a JSON array of names and match counts
+        #[arg(long)]
+        json: bool,
+    },
     /// Run a command with secrets in its environment
     Run {
         #[arg(required = true)]
@@ -71,25 +79,40 @@ fn valid(n: &str) -> bool {
             .enumerate()
             .all(|(i, c)| c == b'_' || c.is_ascii_uppercase() || i > 0 && c.is_ascii_digit())
 }
-#[cfg(target_os = "linux")]
-fn registry() -> Result<PathBuf> {
-    Ok(std::env::home_dir()
-        .context("No home directory")?
-        .join(".config/codex/secret-env-names"))
+fn list(entries: Vec<Option<String>>, json: bool, mut out: impl Write) -> Result<()> {
+    let mut counts = BTreeMap::new();
+    let mut malformed = 0;
+    for entry in entries {
+        if let Some(name) = entry.filter(|n| valid(n)) {
+            *counts.entry(name).or_insert(0usize) += 1;
+        } else {
+            malformed += 1;
+        }
+    }
+    if json {
+        let rows: Vec<_> = counts
+            .iter()
+            .map(|(name, matches)| serde_json::json!({"name": name, "matches": matches}))
+            .collect();
+        serde_json::to_writer(&mut out, &rows)?;
+        writeln!(out)?;
+    } else {
+        for name in counts.keys() {
+            writeln!(out, "{name}")?;
+        }
+    }
+    out.flush()?;
+    let duplicates = counts.values().filter(|&&count| count > 1).count();
+    ensure!(
+        duplicates == 0 && malformed == 0,
+        "Credential metadata issues: duplicate names: {duplicates}, malformed entries: {malformed}"
+    );
+    Ok(())
 }
-#[cfg(target_os = "linux")]
-fn names() -> Result<BTreeSet<String>> {
-    let data = match fs::read_to_string(registry()?) {
-        Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
-    ensure!(data.lines().all(valid), "Invalid name in registry");
-    Ok(data.lines().map(String::from).collect())
-}
-#[cfg(target_os = "linux")]
 fn lock() -> Result<File> {
-    let p = registry()?.with_extension("lock");
+    let p = std::env::home_dir()
+        .context("No home directory")?
+        .join(".config/kc/credentials.lock");
     fs::create_dir_all(p.parent().unwrap())?;
     let f = OpenOptions::new()
         .create(true)
@@ -101,10 +124,7 @@ fn lock() -> Result<File> {
 }
 fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
     ensure!(valid(n), "Expected an uppercase environment variable name");
-    #[cfg(target_os = "linux")]
     let _lock = lock()?;
-    #[cfg(target_os = "linux")]
-    let mut all = names()?;
     let exists = b.exists(n)?;
     if mode == "add" {
         ensure!(!exists, "Entry exists. Use kc update {n}")
@@ -117,8 +137,6 @@ fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
             "Cancelled"
         );
         b.remove(n)?;
-        #[cfg(target_os = "linux")]
-        all.remove(n);
     } else {
         let read = |prompt: &str| -> Result<Zeroizing<String>> {
             if !piped {
@@ -143,24 +161,6 @@ fn edit(b: &dyn Backend, n: &str, mode: &str, piped: bool) -> Result<()> {
             Zeroizing::new(b.get(n)?).as_slice() == v.as_bytes(),
             "Stored value verification failed"
         );
-        #[cfg(target_os = "linux")]
-        all.insert(n.to_owned());
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let p = registry()?;
-        let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .context("Keyring changed but registry unavailable")?;
-        for name in all {
-            writeln!(f, "{name}")?
-        }
-        f.sync_all()?;
-        fs::rename(tmp, p)?;
     }
     eprintln!("{mode} succeeded for {n}");
     Ok(())
@@ -184,12 +184,7 @@ fn main() -> Result<()> {
             print!("{}", include_str!("../kc.sh"));
             return Ok(());
         }
-        Action::List => {
-            for n in names()? {
-                println!("{n}")
-            }
-            return Ok(());
-        }
+        Action::List { json } => return list(Native::list()?, json, io::stdout().lock()),
         _ => {}
     }
     #[cfg(target_os = "linux")]
@@ -223,6 +218,39 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn list_formats_sorted_names_and_reports_ambiguous_metadata() {
+        let entries = vec![
+            Some("Z".into()),
+            None,
+            Some("invalid".into()),
+            Some("A".into()),
+            Some("A".into()),
+        ];
+        let mut out = Vec::new();
+        let err = list(entries.clone(), false, &mut out).unwrap_err();
+        assert_eq!(out, b"A\nZ\n");
+        assert!(
+            err.to_string()
+                .contains("duplicate names: 1, malformed entries: 2")
+        );
+        out.clear();
+        assert!(list(entries, true, &mut out).is_err());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out).unwrap(),
+            serde_json::json!([{"name":"A","matches":2},{"name":"Z","matches":1}])
+        );
+    }
+
+    #[test]
+    fn empty_list_is_successful() {
+        let mut out = Vec::new();
+        list(vec![], false, &mut out).unwrap();
+        assert!(out.is_empty());
+        list(vec![], true, &mut out).unwrap();
+        assert_eq!(out, b"[]\n");
+    }
+
     #[test]
     fn variable_names() {
         for n in ["A", "_", "TOKEN_2"] {

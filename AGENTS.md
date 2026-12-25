@@ -12,6 +12,8 @@ Never request a real secret in chat. The user enters values directly in a termin
 
 ## Development
 
-Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. On Linux run `cargo build --release --locked && bash tests/linux.sh`. The test needs uv, Python, dbus-run-session, gnome-keyring-daemon and secret-tool. It uses a temporary home, a private bus and dummy values. Never run tests/linux.py directly against a user's session.
+Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. On Linux run `cargo build --release --locked && bash tests/linux.sh`. The test needs uv, Python, dbus-run-session, gnome-keyring-daemon and secret-tool. It uses a temporary home, a private bus and dummy values. Run only the tests/linux.sh harness. Never run its session or Python drivers against a user session. Follow the README list contract for backend changes.
+
+On macOS, run `bash tests/macos.sh` with permission for disposable Keychain testing. Use the harness only. Never change the login Keychain, default Keychain or search list for tests.
 
 For pull requests and new storage providers, follow [CONTRIBUTING.md](CONTRIBUTING.md). Target master and use the pull request template.
