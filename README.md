@@ -37,7 +37,41 @@ For optional Bash or Zsh functions, run the following in the current shell or ad
 eval "$(kc init)"
 ```
 
-This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run and kc_export. Use `kc_export NAME [NAME ...]` only when the current shell needs the value. Exports happen in order. A failed lookup leaves earlier exports in place. Run `unset NAME` for each name afterwards. A standalone process cannot set its parent's environment.
+This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run, kc_sync and kc_export. Use `kc_export NAME [NAME ...]` only when the current shell needs the value. Exports happen in order. A failed lookup leaves earlier exports in place. Run `unset NAME` for each name afterwards. A standalone process cannot set its parent's environment.
+
+## Push entries over SSH
+
+Install the same version of kc on both hosts. The destination needs `$HOME/.cargo/bin/kc` and access to its unlocked native store in a noninteractive SSH session. On Linux the session must reach the intended Secret Service bus. On macOS the account needs permission to read and write the default Keychain without a prompt. Check the connection with `ssh -T host '$HOME/.cargo/bin/kc doctor'`. Doctor checks only the connection and default store.
+
+Verify the destination's SSH host key before the first push. Use a trusted host or SSH alias. kc requires strict host key checking, disables agent forwarding and requests no terminal. The receiver checks the protocol version before the source sends any values. The SSH command is fixed. Names and values travel through the encrypted stream. The receiver returns only status and history metadata.
+
+```sh
+kc sync --dry-run host API_TOKEN DB_PASSWORD
+kc sync host API_TOKEN DB_PASSWORD
+kc sync history host API_TOKEN
+```
+
+Select 1 to 64 distinct names, each up to 128 characters. Values must be nonempty, single-line UTF-8 up to 64 KiB. A dry run sends the selected values for comparison and writes no entries or sync records. A missing source entry stops the entire push. Deletions never propagate.
+
+| Destination | Result |
+| --- | --- |
+| Missing with no previous successful push | Create |
+| Same value as the source | Match and record the baseline |
+| Still matches the last successful push from this source | Update |
+| Different value without a baseline, locally edited or deleted since the last push | Conflict |
+
+A conflict blocks all credential writes in the batch and returns a nonzero exit status. Resolve one name at a time.
+
+```sh
+kc sync host API_TOKEN --resolve keep-remote
+kc sync host API_TOKEN --resolve replace-remote
+```
+
+Keeping a remote value leaves the conflict open for later pushes. Replacement requires typing the name in an interactive terminal. The receiver checks the destination again before writing. A change during confirmation stops the push. Other kc processes share a lock. An external keyring client can still race a write.
+
+The first push creates a random source identity in the native store. Each destination keeps a separate record per source and name under `kc-sync-v1`, outside the `kc list` namespace. Each record contains a random key, an HMAC-SHA-256 fingerprint of the last verified value and up to 32 outcomes. History shows Unix seconds, destination, name and outcome, oldest first. It includes matches, conflicts and resolutions. It contains no password versions. Losing the source identity or a record means an existing different value requires explicit resolution.
+
+The receiver verifies each write before recording it. A batch can stop partway through. Check the reported outcomes and run a dry run before retrying an interrupted push. If the value was saved but its record failed, a matching retry establishes the baseline. A missing history entry alone cannot establish whether a write succeeded.
 
 ## Storage
 

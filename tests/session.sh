@@ -6,6 +6,9 @@ if [[ $1 == mock ]]; then
 fi
 printf dummy | gnome-keyring-daemon --unlock --components=secrets >/dev/null
 kc doctor
+if [[ $1 == ssh ]]; then
+    exec python tests/ssh.py
+fi
 printf "fixture\n" | secret-tool store --label=env:KC_SAMPLE service env name KC_SAMPLE host "$(hostname -s)"
 python tests/linux.py
 python tests/metadata.py real

@@ -3,6 +3,7 @@ kc_add() { command kc add "$@"; }
 kc_update() { command kc update "$@"; }
 kc_rm() { command kc rm "$@"; }
 kc_list() { command kc list "$@"; }
+kc_sync() { command kc sync "$@"; }
 kc_run() { command kc run "$@"; }
 kc_export() {
   if [ "$#" -eq 0 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
