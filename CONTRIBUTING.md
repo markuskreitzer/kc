@@ -15,6 +15,7 @@ Never include real credentials, registry contents, environment dumps or private 
 ## Add a backend
 
 - Implement `Backend` in a module under `src/`. See `src/linux.rs` and `src/macos.rs`. Keep prompts, validation, verification and the names index in the shared CLI.
+- Implement the [list contract](README.md#list-contract) in `Backend::list`. Return one `Some(name)` per matching item, including duplicates, and `None` for missing names. Pass invalid names to shared validation. Return an error if the search or an attribute read fails. Never request a value, authenticate, or silently skip denied items. The shared formatter owns stdout, JSON, sorting and exit status.
 - Gate platform dependencies in Cargo.toml. Connect the module in `src/main.rs`. For an additional provider on an existing OS, document explicit selection and preserve the native default. Never silently switch stores.
 - Document how a name maps to a service, account, host or collection. Explain access controls, unlock steps, migration and what `kc doctor` checks.
 - Return false from `exists` only for a missing item. Reject ambiguous matches. Report locked, denied and unavailable stores without exposing values.
@@ -30,6 +31,6 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-On Linux run `bash tests/linux.sh` with uv, Python, dbus-run-session, GNOME Keyring and secret-tool installed. The script starts a private session. Never run its Python driver directly.
+On Linux run `bash tests/linux.sh` with uv, Python, dbus-run-session, GNOME Keyring and secret-tool installed. The harness uses uv to provide pexpect and dbus-next. It starts separate private buses for a recording provider and GNOME Keyring. The first accepts only the expected search and attribute calls. The second checks synthetic entries through creation, locking and deletion. Temporary homes are cleaned up on exit. Never run the session or Python drivers directly.
 
 For another backend, supply a repeatable test with an isolated store and synthetic values. Cover add, duplicate add, missing update, replacement, removal, missing reads, locked or unavailable storage and ambiguous matches where supported. Check that get refuses terminal output, pipes exact single-line values and run passes values only to the child. Include cleanup steps and state which platforms you tested.

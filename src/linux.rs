@@ -4,11 +4,11 @@ use secret_service::{
     blocking::{Item, SecretService},
 };
 use std::collections::HashMap;
-struct Linux {
+pub(super) struct Linux {
     service: SecretService<'static>,
     host: String,
 }
-pub fn connect() -> Result<impl Backend> {
+fn short_host() -> Result<String> {
     let host = fs::read_to_string("/proc/sys/kernel/hostname")?
         .trim()
         .split('.')
@@ -16,6 +16,10 @@ pub fn connect() -> Result<impl Backend> {
         .unwrap()
         .to_owned();
     ensure!(!host.is_empty(), "Missing hostname");
+    Ok(host)
+}
+pub fn connect() -> Result<impl Backend> {
+    let host = short_host()?;
     let service =
         SecretService::connect(EncryptionType::Dh).context("Cannot connect to Secret Service")?;
     service.get_default_collection()?;
@@ -43,6 +47,48 @@ impl Linux {
     }
 }
 impl Backend for Linux {
+    fn list() -> Result<Vec<Option<String>>> {
+        use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+        const DEST: &str = "org.freedesktop.secrets";
+        let host = short_host()?;
+        let scope = HashMap::from([("service", "env"), ("host", host.as_str())]);
+        let bus = zbus::blocking::connection::Builder::session()?
+            .method_timeout(std::time::Duration::from_secs(10))
+            .build()
+            .context("Cannot connect to the session bus")?;
+        let reply = bus
+            .call_method(
+                Some(DEST),
+                "/org/freedesktop/secrets",
+                Some("org.freedesktop.Secret.Service"),
+                "SearchItems",
+                &(scope,),
+            )
+            .map_err(|_| anyhow::anyhow!("Cannot search Secret Service metadata"))?;
+        let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
+            reply.body().deserialize()?;
+        let mut names = Vec::new();
+        for path in unlocked.into_iter().chain(locked) {
+            let reply = bus
+                .call_method(
+                    Some(DEST),
+                    path.as_str(),
+                    Some("org.freedesktop.DBus.Properties"),
+                    "Get",
+                    &("org.freedesktop.Secret.Item", "Attributes"),
+                )
+                .map_err(|_| anyhow::anyhow!("Cannot read Secret Service item metadata"))?;
+            let value: OwnedValue = reply.body().deserialize()?;
+            let mut attrs = HashMap::<String, String>::try_from(value)?;
+            ensure!(
+                attrs.get("host") == Some(&host)
+                    && attrs.get("service").map(String::as_str) == Some("env"),
+                "Secret Service returned an item outside the requested scope"
+            );
+            names.push(attrs.remove("name"));
+        }
+        Ok(names)
+    }
     fn exists(&self, n: &str) -> Result<bool> {
         Ok(self.find(n)?.is_some())
     }
