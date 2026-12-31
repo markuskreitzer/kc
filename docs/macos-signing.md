@@ -23,7 +23,7 @@ Only sign code you have reviewed and built from a trusted checkout. Authorizing 
   current="$HOME/.cargo/bin/kc"
   requirement=$(codesign -dr - "$current" 2>&1 | sed -n 's/^designated => //p')
   test -n "$requirement"
-  codesign --verify --strict -R "$requirement" "$candidate"
+  codesign --verify --strict -R "=$requirement" "$candidate"
 )
 ```
 
