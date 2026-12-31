@@ -31,6 +31,12 @@ trait Backend {
     fn list() -> Result<Vec<Option<String>>>
     where
         Self: Sized;
+    fn preview_read(_name: &str) -> Result<Vec<u8>>
+    where
+        Self: Sized,
+    {
+        anyhow::bail!("Noninteractive read unavailable")
+    }
     fn exists(&self, n: &str) -> Result<bool>;
     fn read(&self, entry: Entry<'_>) -> Result<Option<Vec<u8>>>;
     fn write(&self, entry: Entry<'_>, v: &[u8], update: bool) -> Result<()>;
@@ -202,6 +208,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Action::List { json } => return list(Native::list()?, json, io::stdout().lock()),
+        Action::Sync(args) if args.preview() => return sync::preview(args),
         Action::SyncReceiveV1 => {
             return sync::receive().map_err(|_| anyhow::anyhow!("Sync receiver failed"));
         }

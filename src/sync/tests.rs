@@ -66,10 +66,7 @@ fn run(b: &dyn Backend, req: &Request) -> Result<Vec<Status>> {
     assert!(!reply.windows(5).any(|w| w == b"dummy"));
     let mut input = &reply[..];
     version(&mut input)?;
-    let preview: Vec<Status> = read(&mut input)?;
-    if req.mode == Mode::DryRun {
-        return Ok(preview);
-    }
+    let _: Vec<Status> = read(&mut input)?;
     let mut outcomes = Vec::new();
     while !input.is_empty() {
         outcomes.push(read(&mut input)?);
@@ -82,12 +79,26 @@ fn cli_accepts_push_and_history() -> Result<()> {
     for args in [
         &["kc", "sync", "host", "A", "B"][..],
         &["kc", "sync", "--dry-run", "host", "A"],
+        &["kc", "sync", "--plan", "host", "A"],
         &["kc", "sync", "host", "A", "--resolve", "replace-remote"],
         &["kc", "sync", "history", "host", "A"],
     ] {
         Cli::try_parse_from(args)?;
     }
     assert!(Cli::try_parse_from(["kc", "sync", "host"]).is_err());
+    assert!(Cli::try_parse_from(["kc", "sync", "--plan", "--dry-run", "host", "A"]).is_err());
+    assert!(
+        Cli::try_parse_from([
+            "kc",
+            "sync",
+            "--plan",
+            "host",
+            "A",
+            "--resolve",
+            "keep-remote"
+        ])
+        .is_err()
+    );
     assert!(
         Cli::try_parse_from([
             "kc",
@@ -110,10 +121,6 @@ fn batches_and_history() -> Result<()> {
     store.save("B", b"local", false)?;
     assert_eq!(run(&store, &req)?, [Status::Blocked, Status::Conflict]);
     assert!(!store.exists("A")?);
-    req.mode = Mode::DryRun;
-    let before = store.entries.borrow().clone();
-    assert_eq!(run(&store, &req)?, [Status::Create, Status::Conflict]);
-    assert!(*store.entries.borrow() == before);
     req.names.remove(0);
     req.mode = Mode::Keep;
     assert_eq!(run(&store, &req)?, [Status::Kept]);
@@ -154,7 +161,6 @@ fn batches_and_history() -> Result<()> {
 #[test]
 fn source_identity_and_malformed_records() -> Result<()> {
     let b = Store::default();
-    assert_eq!(source(&b, Mode::DryRun)?, [0; 16]);
     assert_eq!(source(&b, Mode::History)?, [0; 16]);
     assert!(b.entries.borrow().is_empty());
     let id = source(&b, Mode::Push)?;

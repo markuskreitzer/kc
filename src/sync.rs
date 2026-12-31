@@ -4,6 +4,7 @@ use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeSet, io::Read, process::Stdio};
 
+mod preview;
 mod state;
 use state::Snapshot;
 #[cfg(test)]
@@ -30,7 +31,10 @@ pub(super) struct Args {
     host: Option<String>,
     #[arg(required = true)]
     names: Vec<String>,
-    /// Compare values without writing to either store
+    /// Count selected names by presence without reading passwords
+    #[arg(long, conflicts_with_all = ["dry_run", "resolve"])]
+    plan: bool,
+    /// Compare only shared values without prompts or writes
     #[arg(long)]
     dry_run: bool,
     /// Resolve one conflict, with confirmation for replacement
@@ -53,7 +57,8 @@ enum Resolution {
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 enum Mode {
     Push,
-    DryRun,
+    Plan,
+    Compare,
     Keep,
     Replace,
     History,
@@ -142,7 +147,7 @@ fn source(b: &dyn Backend, mode: Mode) -> Result<Source> {
             .map_err(|_| anyhow::anyhow!("Invalid source identity"));
     }
     let mut id = [0; 16];
-    if !matches!(mode, Mode::DryRun | Mode::History) {
+    if !matches!(mode, Mode::History) {
         getrandom::fill(&mut id)?;
         b.write(slot, &id, false)?;
         ensure!(
@@ -153,23 +158,12 @@ fn source(b: &dyn Backend, mode: Mode) -> Result<Source> {
     Ok(id)
 }
 
-pub(super) fn push(b: &dyn Backend, args: Args) -> Result<()> {
-    let (host, names, mode) = match args.command {
-        Some(History::History { host, name }) => (host, vec![name], Mode::History),
-        None => {
-            let mode = match args.resolve {
-                Some(Resolution::ReplaceRemote) => Mode::Replace,
-                Some(Resolution::KeepRemote) => Mode::Keep,
-                None if args.dry_run => Mode::DryRun,
-                None => Mode::Push,
-            };
-            (
-                args.host.context("Missing SSH destination")?,
-                args.names,
-                mode,
-            )
-        }
-    };
+impl Args {
+    pub(super) fn preview(&self) -> bool {
+        self.plan || self.dry_run
+    }
+}
+fn validate_host(host: &str) -> Result<()> {
     ensure!(
         !host.is_empty()
             && !host.starts_with('-')
@@ -179,6 +173,91 @@ pub(super) fn push(b: &dyn Backend, args: Args) -> Result<()> {
                 .all(|c| c.is_ascii_alphanumeric() || b".-_@:%[]".contains(&c)),
         "Invalid SSH destination"
     );
+    Ok(())
+}
+
+fn ssh(host: &str, batch: bool) -> Result<std::process::Child> {
+    let mut command = Command::new("ssh");
+    if batch {
+        command.args(["-o", "BatchMode=yes"]);
+    }
+    let child = command
+        .args([
+            "-T",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "PermitLocalCommand=no",
+            "-o",
+            "ConnectTimeout=15",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=2",
+            "--",
+            host,
+            "exec \"$HOME/.cargo/bin/kc\" sync-receive-v1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Cannot start ssh")?;
+    Ok(child)
+}
+
+pub(super) fn preview(args: Args) -> Result<()> {
+    let host = args.host.context("Missing SSH destination")?;
+    validate_host(&host)?;
+    let request = Request {
+        source: [0; 16],
+        mode: if args.plan { Mode::Plan } else { Mode::Compare },
+        names: args.names,
+    };
+    request.validate()?;
+    let local = preview::inventory(Native::list()?, &request.names)?;
+    let mut child = ssh(&host, true)?;
+    let result = preview::client(
+        &request,
+        local,
+        child.stdin.take().unwrap(),
+        child.stdout.take().unwrap(),
+        Native::preview_read,
+    );
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let counts = result?;
+    ensure!(status.success(), "SSH preview failed");
+    counts.report()
+}
+
+pub(super) fn push(b: &dyn Backend, args: Args) -> Result<()> {
+    ensure!(!args.preview(), "Invalid push mode");
+    let (host, names, mode) = match args.command {
+        Some(History::History { host, name }) => (host, vec![name], Mode::History),
+        None => {
+            let mode = match args.resolve {
+                Some(Resolution::ReplaceRemote) => Mode::Replace,
+                Some(Resolution::KeepRemote) => Mode::Keep,
+
+                None => Mode::Push,
+            };
+            (
+                args.host.context("Missing SSH destination")?,
+                args.names,
+                mode,
+            )
+        }
+    };
+    validate_host(&host)?;
     let mut request = Request {
         source: [0; 16],
         mode,
@@ -204,34 +283,7 @@ pub(super) fn push(b: &dyn Backend, args: Args) -> Result<()> {
         println!("No history for this source");
         return Ok(());
     }
-    let mut child = Command::new("ssh")
-        .args([
-            "-T",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "ForwardAgent=no",
-            "-o",
-            "ClearAllForwardings=yes",
-            "-o",
-            "ControlPath=none",
-            "-o",
-            "PermitLocalCommand=no",
-            "-o",
-            "ConnectTimeout=15",
-            "-o",
-            "ServerAliveInterval=15",
-            "-o",
-            "ServerAliveCountMax=2",
-            "--",
-            &host,
-            "exec \"$HOME/.cargo/bin/kc\" sync-receive-v1",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Cannot start ssh")?;
+    let mut child = ssh(&host, false)?;
     let result = exchange(
         &request,
         values,
@@ -292,15 +344,10 @@ fn exchange(
         "Invalid sync preview"
     );
     let conflict = preview.contains(&Status::Conflict);
-    if request.mode == Mode::DryRun || conflict {
+    if conflict {
         for (name, status) in request.names.iter().zip(&preview) {
             println!("{host} {name} {status:?}");
         }
-    }
-    if request.mode == Mode::DryRun {
-        drop(out);
-        ensure!(!conflict, "Dry run found a conflict");
-        return Ok(());
     }
     if matches!(request.mode, Mode::Replace | Mode::Keep) {
         ensure!(conflict, "No conflict to resolve");
@@ -355,13 +402,19 @@ pub(super) fn receive() -> Result<()> {
         !io::stdin().is_terminal() && !io::stdout().is_terminal(),
         "Expected pipes"
     );
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    let request = handshake(&mut input, &mut out)?;
+    if matches!(request.mode, Mode::Plan | Mode::Compare) {
+        return preview::server(&request, Native::list()?, input, out, Native::preview_read);
+    }
     #[cfg(target_os = "macos")]
     let _guard = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()?;
     #[cfg(target_os = "macos")]
     let backend = macos::connect()?;
     #[cfg(target_os = "linux")]
     let backend = linux::connect()?;
-    serve(&backend, io::stdin().lock(), io::stdout().lock(), lock)
+    serve_live(&backend, request, input, out, lock)
 }
 
 fn version(input: &mut impl Read) -> Result<()> {
@@ -371,17 +424,36 @@ fn version(input: &mut impl Read) -> Result<()> {
     Ok(())
 }
 
-fn serve<L>(
-    b: &dyn Backend,
-    mut input: impl Read,
-    mut out: impl Write,
-    mut acquire: impl FnMut() -> Result<L>,
-) -> Result<()> {
+fn handshake(mut input: impl Read, mut out: impl Write) -> Result<Request> {
     out.write_all(VERSION)?;
     out.flush()?;
     version(&mut input)?;
     let request: Request = read(&mut input)?;
     request.validate()?;
+    Ok(request)
+}
+
+#[cfg(test)]
+fn serve<L>(
+    b: &dyn Backend,
+    mut input: impl Read,
+    mut out: impl Write,
+    acquire: impl FnMut() -> Result<L>,
+) -> Result<()> {
+    let request = handshake(&mut input, &mut out)?;
+    serve_live(b, request, input, out, acquire)
+}
+fn serve_live<L>(
+    b: &dyn Backend,
+    request: Request,
+    mut input: impl Read,
+    mut out: impl Write,
+    mut acquire: impl FnMut() -> Result<L>,
+) -> Result<()> {
+    ensure!(
+        !matches!(request.mode, Mode::Plan | Mode::Compare),
+        "Invalid live mode"
+    );
     if request.mode == Mode::History {
         let _lock = acquire()?;
         return send(
@@ -410,9 +482,6 @@ fn serve<L>(
         .map(|(s, v)| s.compare(v))
         .collect();
     send(&mut out, &preview)?;
-    if request.mode == Mode::DryRun {
-        return Ok(());
-    }
     ensure!(request.source != [0; 16], "Missing source identity");
     let mut ack = [0; 1];
     input.read_exact(&mut ack)?;

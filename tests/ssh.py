@@ -59,12 +59,22 @@ def exercise(env):
     push("fixture", "A", ok=False)
     assert not run(kc, "list", env=env)
     known.write_text(trusted)
-    assert b"Create" in push("--dry-run", "fixture", "A")
+    assert b"source-only=1 shared=0" in push("--dry-run", "fixture", "A")
     assert not run(kc, "list", env=env)
     put("B", b"local", env)
+    assert push("--plan", "fixture", "A", "B") == (
+        b"source-only=1 shared=1 matched=0 different=0 inaccessible=0 unchecked=1\n"
+    )
+    assert push("--dry-run", "fixture", "A", "B", ok=False) == (
+        b"source-only=1 shared=1 matched=0 different=1 inaccessible=0 unchecked=0\n"
+    )
+    assert run(kc, "get", "B", env=env) == b"local"
+    assert not run(kc, "sync", "--plan", "fixture", "MISSING", ok=False)
+    assert b"No history" in push("history", "fixture", "B")
     assert b"Conflict" in push("fixture", "A", "B", ok=False)
     assert run(kc, "list", env=env) == b"B\n"
     assert b"Create" in push("fixture", "A")
+    assert b"matched=1 different=0" in push("--dry-run", "fixture", "A")
     assert b"Match" in push("fixture", "A")
     assert run(kc, "get", "A", env=env) == b"fixture-value-1"
     run("secret-tool", "store", "--label=env:A", "service", "env", "name", "A",

@@ -90,6 +90,13 @@ impl Backend for Linux {
         }
         Ok(names)
     }
+    fn preview_read(name: &str) -> Result<Vec<u8>> {
+        let backend = Linux {
+            host: short_host()?,
+            service: SecretService::connect(EncryptionType::Dh)?,
+        };
+        backend.get(name)
+    }
     fn exists(&self, n: &str) -> Result<bool> {
         Ok(self.find(Entry::Env(n))?.is_some())
     }
