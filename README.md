@@ -46,12 +46,33 @@ Install the same version of kc on both hosts. The destination needs `$HOME/.carg
 Verify the destination's SSH host key before the first push. Use a trusted host or SSH alias. kc requires strict host key checking, disables agent forwarding and requests no terminal. The receiver checks the protocol version before the source sends any values. The SSH command is fixed. Names and values travel through the encrypted stream. The receiver returns only status and history metadata.
 
 ```sh
+kc sync --plan host API_TOKEN DB_PASSWORD
 kc sync --dry-run host API_TOKEN DB_PASSWORD
 kc sync host API_TOKEN DB_PASSWORD
 kc sync history host API_TOKEN
 ```
 
-Select 1 to 64 distinct names, each up to 128 characters. Values must be nonempty, single-line UTF-8 up to 64 KiB. A dry run sends the selected values for comparison and writes no entries or sync records. A missing source entry stops the entire push. Deletions never propagate.
+Select 1 to 64 distinct names, each up to 128 characters. Values must be nonempty, single-line UTF-8 up to 64 KiB. A missing source entry stops the entire push. Deletions never propagate.
+
+### Read-only previews
+
+Use matching builds on both hosts. Both previews require noninteractive SSH authentication and a verified host key. They send selected names to the destination. Neither writes credentials, creates a source identity, reads sync history or saves a baseline. Treat names as sensitive metadata.
+
+- `--plan` uses native metadata only. It counts selected source names absent from the destination and names visible on both hosts. It never requests a password. A shared name does not imply equal or readable values.
+- `--dry-run` starts with the same inventory. Only unique overlaps qualify for password comparison. The source sends each readable shared value over SSH to the trusted receiver, which compares it in memory. This can transmit a value even if the destination subsequently denies access. Linux skips locked entries without requesting an unlock. See [macOS signing and Keychain access](docs/macos-signing.md).
+- Use a separate preview in the opposite direction to check names unique to that host. The receiver discloses presence only for the selected names.
+
+Both commands print aggregate counts only. For example:
+
+```text
+source-only=3 shared=4 matched=2 different=1 inaccessible=1 unchecked=0
+```
+
+`source-only` and `shared` count presence. `unchecked` counts unique overlaps left unread by a plan. `inaccessible` counts ambiguous selections and comparisons that could not run because of a denied, missing, locked or invalid value. Other comparisons continue. Previews exit 1 on differences or inaccessible entries. A missing selected source name, malformed inventory, transport failure or incompatible receiver fails the preview without a complete report. A provider may hide items from its metadata search.
+
+A dry run checks equality only. It cannot distinguish a safe update from a conflict because that decision requires history. Never remove a preview flag unless you intend to write.
+
+### Live push
 
 | Destination | Result |
 | --- | --- |
