@@ -17,6 +17,19 @@ fn account() -> Result<String> {
     Ok(account)
 }
 
+fn without_ui<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _guard = if SecKeychain::user_interaction_allowed()? {
+        Some(SecKeychain::disable_user_interaction()?)
+    } else {
+        None
+    };
+    ensure!(
+        !SecKeychain::user_interaction_allowed()?,
+        "Keychain interaction enabled"
+    );
+    operation()
+}
+
 fn metadata(keychain: &SecKeychain, account: &str) -> Result<Vec<Option<String>>> {
     ensure!(
         !SecKeychain::user_interaction_allowed()?,
@@ -67,8 +80,10 @@ fn service(entry: Entry<'_>) -> String {
 
 impl Backend for Mac {
     fn list() -> Result<Vec<Option<String>>> {
-        let _guard = SecKeychain::disable_user_interaction()?;
-        metadata(&SecKeychain::default()?, &account()?)
+        without_ui(|| metadata(&SecKeychain::default()?, &account()?))
+    }
+    fn preview_read(name: &str) -> Result<Vec<u8>> {
+        without_ui(|| connect()?.get(name))
     }
     fn exists(&self, n: &str) -> Result<bool> {
         match self
@@ -140,6 +155,15 @@ mod tests {
             "Use tests/macos.sh"
         );
         let path = home.join("fixture.keychain");
+        let initial = SecKeychain::user_interaction_allowed()?;
+        without_ui(|| {
+            ensure!(
+                !SecKeychain::user_interaction_allowed()?,
+                "UI enabled in preview"
+            );
+            Ok(())
+        })?;
+        assert_eq!(SecKeychain::user_interaction_allowed()?, initial);
         let _guard = SecKeychain::disable_user_interaction()?;
         let keychain = CreateOptions::new().password("synthetic").create(&path)?;
         let account = "fixture";
@@ -162,7 +186,9 @@ mod tests {
         mac.save("Z", b"dummy", false)?;
         assert!(mac.save("Z", b"dummy", false).is_err());
         mac.save("Z", b"replacement", true)?;
-        assert!(mac.get("Z")? == b"replacement");
+        assert!(without_ui(|| mac.get("Z"))? == b"replacement");
+        assert!(without_ui(|| mac.get("MISSING")).is_err());
+        assert!(!SecKeychain::user_interaction_allowed()?);
         keychain.add_generic_password("env:A", account, b"dummy")?;
         assert_eq!(render(false)?, (true, b"A\nZ\n".to_vec()));
         assert_eq!(
@@ -187,6 +213,7 @@ mod tests {
             "Lock failed"
         );
         assert_eq!(render(false)?, (false, b"A\n".to_vec()));
+        assert!(without_ui(|| mac.get("A")).is_err());
         assert!(!SecKeychain::user_interaction_allowed()?);
         Ok(())
     }
