@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-rpassword = "7"
+rpassword = "8"
 zeroize = "1"
 anyhow = "1"
 getrandom = "0.4"
