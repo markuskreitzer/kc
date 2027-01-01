@@ -37,7 +37,62 @@ For optional Bash or Zsh functions, run the following in the current shell or ad
 eval "$(kc init)"
 ```
 
-This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run and kc_export. Use `kc_export NAME [NAME ...]` only when the current shell needs the value. Exports happen in order. A failed lookup leaves earlier exports in place. Run `unset NAME` for each name afterwards. A standalone process cannot set its parent's environment.
+This provides kc_get, kc_add, kc_update, kc_rm, kc_list, kc_run, kc_sync and kc_export. Use `kc_export NAME [NAME ...]` only when the current shell needs the value. Exports happen in order. A failed lookup leaves earlier exports in place. Run `unset NAME` for each name afterwards. A standalone process cannot set its parent's environment.
+
+## Push entries over SSH
+
+Install the same version of kc on both hosts. The destination needs `$HOME/.cargo/bin/kc` and access to its unlocked native store in a noninteractive SSH session. On Linux the session must reach the intended Secret Service bus. On macOS the account needs permission to read and write the default Keychain without a prompt. Check the connection with `ssh -T host '$HOME/.cargo/bin/kc doctor'`. Doctor checks only the connection and default store.
+
+Verify the destination's SSH host key before the first push. Use a trusted host or SSH alias. kc requires strict host key checking, disables agent forwarding and requests no terminal. The receiver checks the protocol version before the source sends any values. The SSH command is fixed. Names and values travel through the encrypted stream. The receiver returns only status and history metadata.
+
+```sh
+kc sync --plan host API_TOKEN DB_PASSWORD
+kc sync --dry-run host API_TOKEN DB_PASSWORD
+kc sync host API_TOKEN DB_PASSWORD
+kc sync history host API_TOKEN
+```
+
+Select 1 to 64 distinct names, each up to 128 characters. Values must be nonempty, single-line UTF-8 up to 64 KiB. A missing source entry stops the entire push. Deletions never propagate.
+
+### Read-only previews
+
+Use matching builds on both hosts. Both previews require noninteractive SSH authentication and a verified host key. They send selected names to the destination. Neither writes credentials, creates a source identity, reads sync history or saves a baseline. Treat names as sensitive metadata.
+
+- `--plan` uses native metadata only. It counts selected source names absent from the destination and names visible on both hosts. It never requests a password. A shared name does not imply equal or readable values.
+- `--dry-run` starts with the same inventory. Only unique overlaps qualify for password comparison. The source sends each readable shared value over SSH to the trusted receiver, which compares it in memory. This can transmit a value even if the destination subsequently denies access. Linux skips locked entries without requesting an unlock. See [macOS signing and Keychain access](docs/macos-signing.md).
+- Use a separate preview in the opposite direction to check names unique to that host. The receiver discloses presence only for the selected names.
+
+Both commands print aggregate counts only. For example:
+
+```text
+source-only=3 shared=4 matched=2 different=1 inaccessible=1 unchecked=0
+```
+
+`source-only` and `shared` count presence. `unchecked` counts unique overlaps left unread by a plan. `inaccessible` counts ambiguous selections and comparisons that could not run because of a denied, missing, locked or invalid value. Other comparisons continue. Previews exit 1 on differences or inaccessible entries. A missing selected source name, malformed inventory, transport failure or incompatible receiver fails the preview without a complete report. A provider may hide items from its metadata search.
+
+A dry run checks equality only. It cannot distinguish a safe update from a conflict because that decision requires history. Never remove a preview flag unless you intend to write.
+
+### Live push
+
+| Destination | Result |
+| --- | --- |
+| Missing with no previous successful push | Create |
+| Same value as the source | Match and record the baseline |
+| Still matches the last successful push from this source | Update |
+| Different value without a baseline, locally edited or deleted since the last push | Conflict |
+
+A conflict blocks all credential writes in the batch and returns a nonzero exit status. Resolve one name at a time.
+
+```sh
+kc sync host API_TOKEN --resolve keep-remote
+kc sync host API_TOKEN --resolve replace-remote
+```
+
+Keeping a remote value leaves the conflict open for later pushes. Replacement requires typing the name in an interactive terminal. The receiver checks the destination again before writing. A change during confirmation stops the push. Other kc processes share a lock. An external keyring client can still race a write.
+
+The first push creates a random source identity in the native store. Each destination keeps a separate record per source and name under `kc-sync-v1`, outside the `kc list` namespace. Each record contains a random key, an HMAC-SHA-256 fingerprint of the last verified value and up to 32 outcomes. History shows Unix seconds, destination, name and outcome, oldest first. It includes matches, conflicts and resolutions. It contains no password versions. Losing the source identity or a record means an existing different value requires explicit resolution.
+
+The receiver verifies each write before recording it. A batch can stop partway through. Check the reported outcomes and run a dry run before retrying an interrupted push. If the value was saved but its record failed, a matching retry establishes the baseline. A missing history entry alone cannot establish whether a write succeeded.
 
 ## Storage
 

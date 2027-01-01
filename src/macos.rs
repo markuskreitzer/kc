@@ -17,6 +17,19 @@ fn account() -> Result<String> {
     Ok(account)
 }
 
+fn without_ui<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _guard = if SecKeychain::user_interaction_allowed()? {
+        Some(SecKeychain::disable_user_interaction()?)
+    } else {
+        None
+    };
+    ensure!(
+        !SecKeychain::user_interaction_allowed()?,
+        "Keychain interaction enabled"
+    );
+    operation()
+}
+
 fn metadata(keychain: &SecKeychain, account: &str) -> Result<Vec<Option<String>>> {
     ensure!(
         !SecKeychain::user_interaction_allowed()?,
@@ -58,10 +71,19 @@ fn decode(
     Ok(names)
 }
 
+fn service(entry: Entry<'_>) -> String {
+    match entry {
+        Entry::Env(n) => format!("env:{n}"),
+        Entry::Sync(n) => format!("kc-sync-v1:{n}"),
+    }
+}
+
 impl Backend for Mac {
     fn list() -> Result<Vec<Option<String>>> {
-        let _guard = SecKeychain::disable_user_interaction()?;
-        metadata(&SecKeychain::default()?, &account()?)
+        without_ui(|| metadata(&SecKeychain::default()?, &account()?))
+    }
+    fn preview_read(name: &str) -> Result<Vec<u8>> {
+        without_ui(|| connect()?.get(name))
     }
     fn exists(&self, n: &str) -> Result<bool> {
         match self
@@ -73,15 +95,18 @@ impl Backend for Mac {
             Err(e) => Err(e.into()),
         }
     }
-    fn get(&self, n: &str) -> Result<Vec<u8>> {
-        Ok(self
+    fn read(&self, entry: Entry<'_>) -> Result<Option<Vec<u8>>> {
+        match self
             .keychain
-            .find_generic_password(&format!("env:{n}"), &self.account)?
-            .0
-            .to_vec())
+            .find_generic_password(&service(entry), &self.account)
+        {
+            Ok((password, _)) => Ok(Some(password.to_vec())),
+            Err(e) if e.code() == -25300 => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
-    fn save(&self, n: &str, v: &[u8], update: bool) -> Result<()> {
-        let service = format!("env:{n}");
+    fn write(&self, entry: Entry<'_>, v: &[u8], update: bool) -> Result<()> {
+        let service = service(entry);
         if update {
             self.keychain
                 .find_generic_password(&service, &self.account)?
@@ -130,6 +155,15 @@ mod tests {
             "Use tests/macos.sh"
         );
         let path = home.join("fixture.keychain");
+        let initial = SecKeychain::user_interaction_allowed()?;
+        without_ui(|| {
+            ensure!(
+                !SecKeychain::user_interaction_allowed()?,
+                "UI enabled in preview"
+            );
+            Ok(())
+        })?;
+        assert_eq!(SecKeychain::user_interaction_allowed()?, initial);
         let _guard = SecKeychain::disable_user_interaction()?;
         let keychain = CreateOptions::new().password("synthetic").create(&path)?;
         let account = "fixture";
@@ -152,7 +186,9 @@ mod tests {
         mac.save("Z", b"dummy", false)?;
         assert!(mac.save("Z", b"dummy", false).is_err());
         mac.save("Z", b"replacement", true)?;
-        assert!(mac.get("Z")? == b"replacement");
+        assert!(without_ui(|| mac.get("Z"))? == b"replacement");
+        assert!(without_ui(|| mac.get("MISSING")).is_err());
+        assert!(!SecKeychain::user_interaction_allowed()?);
         keychain.add_generic_password("env:A", account, b"dummy")?;
         assert_eq!(render(false)?, (true, b"A\nZ\n".to_vec()));
         assert_eq!(
@@ -161,6 +197,8 @@ mod tests {
         );
         mac.remove("Z")?;
         assert!(!mac.exists("Z")?);
+        drop(_lock);
+        sync::test_native(&mac)?;
         assert_eq!(render(false)?, (true, b"A\n".to_vec()));
         for service in ["env:", "env:invalid"] {
             keychain.add_generic_password(service, account, b"dummy")?;
@@ -175,6 +213,7 @@ mod tests {
             "Lock failed"
         );
         assert_eq!(render(false)?, (false, b"A\n".to_vec()));
+        assert!(without_ui(|| mac.get("A")).is_err());
         assert!(!SecKeychain::user_interaction_allowed()?);
         Ok(())
     }

@@ -14,19 +14,38 @@ use zeroize::Zeroizing;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod sync;
 
 #[cfg(target_os = "linux")]
 use linux::Linux as Native;
 #[cfg(target_os = "macos")]
 use macos::Mac as Native;
 
+#[derive(Clone, Copy)]
+enum Entry<'a> {
+    Env(&'a str),
+    Sync(&'a str),
+}
+
 trait Backend {
     fn list() -> Result<Vec<Option<String>>>
     where
         Self: Sized;
+    fn preview_read(_name: &str) -> Result<Vec<u8>>
+    where
+        Self: Sized,
+    {
+        anyhow::bail!("Noninteractive read unavailable")
+    }
     fn exists(&self, n: &str) -> Result<bool>;
-    fn get(&self, n: &str) -> Result<Vec<u8>>;
-    fn save(&self, n: &str, v: &[u8], update: bool) -> Result<()>;
+    fn read(&self, entry: Entry<'_>) -> Result<Option<Vec<u8>>>;
+    fn write(&self, entry: Entry<'_>, v: &[u8], update: bool) -> Result<()>;
+    fn get(&self, n: &str) -> Result<Vec<u8>> {
+        self.read(Entry::Env(n))?.context("Missing entry")
+    }
+    fn save(&self, n: &str, v: &[u8], update: bool) -> Result<()> {
+        self.write(Entry::Env(n), v, update)
+    }
     fn remove(&self, n: &str) -> Result<()>;
 }
 
@@ -61,6 +80,10 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Push selected entries over SSH or inspect their history
+    Sync(sync::Args),
+    #[command(hide = true)]
+    SyncReceiveV1,
     /// Run a command with secrets in its environment
     Run {
         #[arg(required = true)]
@@ -185,6 +208,10 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Action::List { json } => return list(Native::list()?, json, io::stdout().lock()),
+        Action::Sync(args) if args.preview() => return sync::preview(args),
+        Action::SyncReceiveV1 => {
+            return sync::receive().map_err(|_| anyhow::anyhow!("Sync receiver failed"));
+        }
         _ => {}
     }
     #[cfg(target_os = "linux")]
@@ -192,6 +219,7 @@ fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     let b = macos::connect()?;
     match a {
+        Action::Sync(args) => return sync::push(&b, args),
         Action::Doctor => println!("{} backend connected", std::env::consts::OS),
         Action::Get { name } => {
             let v = Zeroizing::new(b.get(&name)?);
